@@ -698,58 +698,65 @@ let muzzleTimer=0;
 let shotTimer=0;
 
 function makeTracer(start,end,color=0xffe18a) {
-  const geometry=new THREE.BufferGeometry().setFromPoints([
-    start.clone(),end.clone()
-  ]);
-
-  const line=new THREE.Line(
-    geometry,
-    new THREE.LineBasicMaterial({color})
-  );
-
-  scene.add(line);
-  tracers.push({line,life:0.075});
+  // 発光する二重トレーサー（外側の光＋中心の弾道）
+  const group=new THREE.Group();
+  const geometry=new THREE.BufferGeometry().setFromPoints([start.clone(),end.clone()]);
+  const glow=new THREE.Line(geometry,new THREE.LineBasicMaterial({color,transparent:true,opacity:.28}));
+  const core=new THREE.Line(geometry,new THREE.LineBasicMaterial({color:0xffffff,transparent:true,opacity:.95}));
+  group.add(glow,core);
+  scene.add(group);
+  tracers.push({line:group,life:.105});
 }
 
 function shoot() {
-  if (!playing || !pointerLocked || reloading) return;
-
+  // モバイルはタッチ操作で視点を動かすため Pointer Lock 不要。
+  if (!playing || gamePaused || reloading) return;
   if(roundOver || matchOver) return;
   const weapon=weapons[weaponIndex];
   if(weapon.kind==="melee"){performMelee(weapon.damage,weapon.interval);return;}
-  if (weapon.ammo<=0) {
-    reload();
-    return;
-  }
-
+  if (weapon.ammo<=0) { reload(); return; }
   if (shotTimer>0) return;
 
   weapon.ammo--;ammoStore[weapon.id]=weapon.ammo;
   shotTimer=weapon.interval;
-  recoil=Math.min(recoil+0.11,0.24);
-  muzzleTimer=0.055;
-
+  recoil=Math.min(recoil+(weapon.kind==="shotgun"?.16:.11),.28);
+  muzzleTimer=weapon.kind==="shotgun"?.095:.07;
   if (muzzle) muzzle.visible=true;
-
   soundShoot(weaponIndex);
 
-  raycaster.setFromCamera(center,camera);
-
-  const hits=raycaster.intersectObjects(cpu.group.children,true);
-
-  const direction=new THREE.Vector3();
-  camera.getWorldDirection(direction);
-
   const start=camera.position.clone();
-  const end=start.clone().add(direction.multiplyScalar(70));
+  const forward=new THREE.Vector3();camera.getWorldDirection(forward);
+  const right=new THREE.Vector3().crossVectors(forward,camera.up).normalize();
+  const up=new THREE.Vector3().crossVectors(right,forward).normalize();
+  const range=weapon.kind==="shotgun"?26:70;
+  const color=weapon.kind==="shotgun"?0xffa34d:(weapon.kind==="sniper"?0xff3df2:0x43f6ff);
 
-  if (cpu.alive && hits.length>0 && hits[0].distance<(weapon.kind==="shotgun"?24:70)) {
-    end.copy(hits[0].point);
-    const dealt=weapon.damage;
-    damageCPU(dealt,hits[0].point,weapon.kind==="sniper");
+  if(weapon.kind==="shotgun"){
+    // 8発の散弾を円錐状にばらけさせる。中心付近は密度を少し高める。
+    const pelletCount=8, spread=.085;
+    for(let i=0;i<pelletCount;i++){
+      const a=Math.random()*Math.PI*2;
+      const r=Math.sqrt(Math.random())*spread;
+      const dir=forward.clone().addScaledVector(right,Math.cos(a)*r).addScaledVector(up,Math.sin(a)*r).normalize();
+      raycaster.set(start,dir);
+      const hits=cpu.alive?raycaster.intersectObjects(cpu.group.children,true):[];
+      const end=start.clone().addScaledVector(dir,range);
+      if(hits.length&&hits[0].distance<range){
+        end.copy(hits[0].point);
+        damageCPU(weapon.damage/pelletCount,hits[0].point,false);
+      }
+      makeTracer(start,end,color);
+    }
+  }else{
+    raycaster.setFromCamera(center,camera);
+    const hits=cpu.alive?raycaster.intersectObjects(cpu.group.children,true):[];
+    const end=start.clone().addScaledVector(forward,range);
+    if(hits.length&&hits[0].distance<range){
+      end.copy(hits[0].point);
+      damageCPU(weapon.damage,hits[0].point,weapon.kind==="sniper");
+    }
+    makeTracer(start,end,color);
   }
-
-  makeTracer(start,end);
   updateHUD();
 }
 
@@ -1404,8 +1411,7 @@ function animate() {
 
       if (tracers[i].life<=0) {
         scene.remove(tracers[i].line);
-        tracers[i].line.geometry.dispose();
-        tracers[i].line.material.dispose();
+        tracers[i].line.traverse(obj=>{if(obj.geometry)obj.geometry.dispose();if(obj.material)obj.material.dispose();});
         tracers.splice(i,1);
       }
     }
